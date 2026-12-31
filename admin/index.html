@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Admin — Clara &amp; Gaël</title>
+<meta name="theme-color" content="#EDE4D2">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<header class="bar">
+  <a class="logo" href="../">C·G</a>
+  <nav id="tabs" hidden>
+    <a href="#invites">Invités</a>
+    <a href="#taches">Tâches</a>
+  </nav>
+  <button id="logout" class="link" type="button" hidden>Quitter</button>
+</header>
+<p id="error" class="error" role="alert" hidden></p>
+<main id="main"><p class="muted">Chargement…</p></main>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status"></div>
+<script src="../vendor/supabase-2.117.2.js"></script>
+<script type="module" src="admin.js"></script>
+</body>
+</html>
