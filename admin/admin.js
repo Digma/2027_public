@@ -132,12 +132,13 @@ async function start() {
 
 function route() {
   if ($("tabs").hidden) return;
-  const tab = location.hash === "#taches" ? "#taches" : "#invites";
+  const tab = ["#messages", "#taches"].includes(location.hash) ? location.hash : "#invites";
   for (const a of $("tabs").children) {
     if (a.getAttribute("href") === tab) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
   if (tab === "#taches") showTasks();
+  else if (tab === "#messages") showMessages();
   else showGuests();
 }
 
@@ -205,6 +206,7 @@ function showGuests() {
           h("span", null, `${s.wait} sans réponse`)));
     })),
     h("div", { class: "tools" },
+      h("button", { class: "btn", type: "button", onclick: addInvite }, "Ajouter des invités"),
       h("input", { class: "wide", type: "search", placeholder: "Chercher un nom", "aria-label": "Chercher un nom", value: f.q, oninput: (e) => { f.q = e.target.value; renderList(); } }),
       viewSelect),
     list
@@ -234,14 +236,96 @@ function inviteRow(i) {
       h("button", { class: "link", type: "button", onclick: () => copyLink(i) }, "Copier le lien")));
 }
 
+const rsvpLink = (token) => `https://claraetgael.love/?rsvp=${token}#rsvp`;
+
 async function copyLink(i) {
-  const url = `https://claraetgael.love/?rsvp=${i.token}#rsvp`;
+  const url = rsvpLink(i.token);
   try {
     await navigator.clipboard.writeText(url);
     toast("Lien RSVP copié");
   } catch {
     prompt("Lien RSVP :", url);
   }
+}
+
+function addInvite() {
+  const text = (props) => h("input", { maxlength: 100, autocomplete: "off", ...props });
+  const box = (checked) => h("input", { type: "checkbox", checked });
+  const c = { first: text({ required: true }), last: text(), first2: text(), last2: text(), plusOne: box(false) };
+  const days = DAYS.map(() => box(true));
+  const problem = h("p", { class: "late", role: "alert" });
+  const button = h("button", { class: "btn" }, "Créer l'invitation");
+  // A named second guest takes the +1 place: an invitation holds two people at most.
+  c.first2.addEventListener("input", () => { c.plusOne.disabled = !!c.first2.value.trim(); });
+
+  dialog.replaceChildren(h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (!days.some((d) => d.checked)) { problem.textContent = "Choisissez au moins un jour."; return; }
+      if (c.last2.value.trim() && !c.first2.value.trim()) { problem.textContent = "Ajoutez le prénom de la deuxième personne."; return; }
+      problem.textContent = "";
+      button.disabled = true;
+      const { data: token, error } = await sb.rpc("create_invite", {
+        p_first_name: c.first.value, p_last_name: c.last.value, p_first_name2: c.first2.value, p_last_name2: c.last2.value,
+        p_apero: days[0].checked, p_wedding: days[1].checked, p_paella: days[2].checked,
+        p_plus_one: c.plusOne.checked && !c.plusOne.disabled
+      });
+      button.disabled = false;
+      if (error) {
+        console.error(error);
+        problem.textContent = "L'invitation n'a pas été créée. Réessayez.";
+        return;
+      }
+      await load();
+      route();
+      dialog.replaceChildren(h("div", { class: "created" },
+        h("h2", null, "Invitation créée"),
+        h("p", null, "Envoyez ce lien personnel pour recevoir la réponse :"),
+        h("input", { readonly: true, value: rsvpLink(token), "aria-label": "Lien RSVP", onfocus: (e) => e.target.select() }),
+        h("div", { class: "actions" },
+          h("button", { class: "link", type: "button", onclick: addInvite }, "En ajouter une autre"),
+          h("button", { class: "link", type: "button", onclick: () => dialog.close() }, "Fermer"),
+          h("button", { class: "btn", type: "button", onclick: () => { dialog.close(); copyLink({ token }); } }, "Copier le lien"))));
+    }
+  },
+    h("h2", null, "Ajouter des invités"),
+    h("div", { class: "grid2" },
+      field("Prénom", c.first), field("Nom", c.last),
+      field("Prénom, 2e personne (facultatif)", c.first2), field("Nom, 2e personne", c.last2)),
+    h("fieldset", null, h("legend", null, "Invités à"),
+      DAYS.map((d, n) => h("label", { class: "check" }, days[n], `${d.label} · ${d.what}`))),
+    h("label", { class: "check" }, c.plusOne, "Peut venir avec un +1 de son choix"),
+    problem,
+    h("div", { class: "actions" },
+      h("button", { class: "link", type: "button", onclick: () => dialog.close() }, "Annuler"), button)));
+  if (!dialog.open) dialog.showModal();
+  c.first.focus();
+}
+
+/* ---------- Messages, régimes, enfants ---------- */
+
+function showMessages() {
+  const newest = [...state.invites].sort((a, b) => (b.responded_at || "").localeCompare(a.responded_at || ""));
+  const messages = newest.filter((i) => (i.message || "").trim());
+  const guests = state.invites.flatMap((i) => i.guests.map((g) => ({ g, i })));
+  const diets = guests.filter(({ g }) => (g.dietary || "").trim());
+  const kids = guests.filter(({ g }) => g.bringing_kids);
+  const presence = ({ g, i }) => !i.responded_at ? "sans réponse"
+    : DAYS.filter((d) => g[d.key]).map((d) => d.label.toLowerCase()).join(", ") || "ne vient pas";
+  const section = (title, rows, empty) => h("section", null,
+    h("h2", null, `${title} (${rows.length})`), rows.length ? rows : h("p", { class: "empty" }, empty));
+  const person = (entry, text) => h("div", { class: "entry" },
+    h("p", null, text), h("small", null, h("b", null, fullName(entry.g)), ` · ${presence(entry)}`));
+
+  main.replaceChildren(
+    h("div", { class: "head" }, h("h1", null, "Messages")),
+    h("div", { class: "overview" },
+      section("Messages", messages.map((i) => h("div", { class: "entry" },
+        h("p", null, i.message.trim()),
+        h("small", null, h("b", null, i.name), i.responded_at && ` · ${shortDate(i.responded_at)}`))), "Aucun message pour l'instant"),
+      h("div", null,
+        section("Régimes alimentaires", diets.map((e) => person(e, e.g.dietary.trim())), "Aucun régime signalé"),
+        section("Enfants", kids.map((e) => person(e, (e.g.kids_note || "").trim() || "Vient avec des enfants, sans précision")), "Aucun enfant signalé"))));
 }
 
 /* ---------- Tâches ---------- */
