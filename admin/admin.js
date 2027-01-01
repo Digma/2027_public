@@ -568,7 +568,7 @@ const dayRows = (day) => state.schedule.filter((r) => r.day === day)
   .sort((a, b) => (a.start_time ? minutes(a.start_time) : 9999) - (b.start_time ? minutes(b.start_time) : 9999));
 const peopleOf = (r) => [r.owner, ...(r.vendors || "").split(",")].map((s) => (s || "").trim()).filter(Boolean);
 const dayTabs = (current, onpick, extra = {}) => h("div", { class: "segments", role: "group", "aria-label": "Jour" },
-  Object.entries({ ...WEEKEND, ...extra }).map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === current), onclick: () => onpick(k) }, label)));
+  Object.entries({ ...WEEKEND, ...extra }).map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === current), onclick: () => onpick(k) }, label.replace(/^(\w{3})\w+ /, "$1. "))));
 
 function showSchedule() {
   const f = state.scheduleFilter;
@@ -737,6 +737,7 @@ async function showMap() {
             hint.textContent = `Touchez la carte à l'endroit de « ${p.name} »`;
             hint.hidden = false;
             box.classList.add("placing");
+            map?.dragging.enable();
             hint.scrollIntoView({ block: "center" });
           }
         }, p.lat == null ? "Placer sur la carte" : "Déplacer"),
@@ -748,6 +749,7 @@ async function showMap() {
     h("div", { class: "tools" }, dayTabs(day, (d) => { state.mapDay = d; showMap(); }, { all: "Tous" }),
       h("button", { class: "btn", type: "button", onclick: () => editPlace({}) }, "Ajouter un lieu")),
     hint, box,
+    h("p", { class: "touchonly" }, "Deux doigts pour déplacer ou zoomer la carte"),
     !trips.length ? "" : h("section", { class: "trips" }, h("h2", null, "Trajets"), trips.map(({ from, to }) => {
       const a = placeOf(from), b = placeOf(to);
       return h("p", null, h("b", null, `${a.name} → ${b.name}`),
@@ -761,7 +763,9 @@ async function showMap() {
   try { await loadLeaflet(); } catch { box.replaceChildren(h("p", null, "La carte n'a pas pu se charger. Rechargez la page.")); leafletLoading = null; return; }
   if (!box.isConnected) return;
   closeMap();
-  map = L.map(box, { scrollWheelZoom: false, zoomAnimation: false }).setView([43.3057, 2.2305], 14);
+  // On touch screens one finger scrolls the page; two fingers move and zoom the map.
+  const touch = matchMedia("(pointer: coarse)").matches;
+  map = L.map(box, { scrollWheelZoom: false, zoomAnimation: false, dragging: !touch }).setView([43.3057, 2.2305], 14);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19, attribution: "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a>"
   }).addTo(map);

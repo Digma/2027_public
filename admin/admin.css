@@ -165,3 +165,6 @@ textarea{resize:vertical}
   main{padding:0}
   .moment{break-inside:avoid;padding:8px 0}
 }
+.touchonly{display:none}
+@media (pointer:coarse){.touchonly{display:block;margin:6px 0 0;font-size:13.5px;color:var(--dim)}}
+@media (max-width:700px){.map{height:clamp(200px,34vh,280px)}}
