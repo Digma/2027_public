@@ -672,6 +672,24 @@ const distance = (m) => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000
 const mapsLink = (p) => "https://www.google.com/maps/dir/?api=1&destination=" +
   encodeURIComponent(p.lat != null ? `${p.lat},${p.lng}` : `${p.name}, ${p.address || "Montolieu"}`);
 
+// French government address service (IGN Géoplateforme): free, no key.
+async function locate(p) {
+  let found;
+  try {
+    const res = await fetch("https://data.geopf.fr/geocodage/search?limit=1&q=" + encodeURIComponent(p.address));
+    if (!res.ok) throw new Error(`geocoding ${res.status}`);
+    found = (await res.json()).features?.[0];
+  } catch (error) {
+    console.error(error);
+  }
+  if (!found) { fail("Adresse introuvable. Placez le lieu en touchant la carte."); return; }
+  fail("");
+  const [lng, lat] = found.geometry.coordinates;
+  if (!confirm(`Trouvé : ${found.properties.label}. Placer « ${p.name} » ici ?`)) return;
+  if (await saveRow("places", p.id, { lat, lng })) toast(`${p.name} placé sur la carte`);
+  showMap();
+}
+
 let leafletLoading;
 function loadLeaflet() {
   leafletLoading ??= new Promise((resolve, reject) => {
@@ -713,6 +731,7 @@ async function showMap() {
       p.notes && h("p", { class: "note" }, h("b", null, p.notes)),
       p.lat == null && h("p", { class: "late" }, "Pas encore sur la carte"),
       h("div", { class: "links" },
+        p.lat == null && p.address && h("button", { class: "link", type: "button", onclick: () => locate(p) }, "Trouver avec l'adresse"),
         h("button", {
           class: "link", type: "button", onclick: () => {
             placing = p;
