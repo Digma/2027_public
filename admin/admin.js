@@ -704,10 +704,53 @@ function closeMap() {
   map = null;
 }
 
-// Each change of place during the day is a trip, from the last moment in one place to the first in the next.
-function tripsOf(day) {
-  const rows = dayRows(day).filter((r) => r.start_time && placeOf(r));
-  return rows.slice(1).flatMap((to, n) => rows[n].place_id === to.place_id ? [] : [{ from: rows[n], to }]);
+// The day as numbered stops: moments in a row at the same place are one stop, and coming back is a new one.
+function stopsOf(day) {
+  const stops = [];
+  for (const row of dayRows(day)) {
+    const place = placeOf(row);
+    if (!row.start_time || !place) continue;
+    const last = stops.at(-1);
+    if (last?.place === place) last.leave = row.start_time;
+    else stops.push({ place, arrive: row.start_time, leave: row.start_time, number: stops.length + 1 });
+  }
+  return stops;
+}
+
+// A slightly bent arrow, always to the same side, so the way there and the way back stay apart.
+function drawArrow(a, b) {
+  const from = map.project([a.lat, a.lng], 18), to = map.project([b.lat, b.lng], 18);
+  const dx = to.x - from.x, dy = to.y - from.y;
+  const bend = { x: (from.x + to.x) / 2 - dy * 0.3, y: (from.y + to.y) / 2 + dx * 0.3 };
+  const at = (t) => map.unproject(["x", "y"].map((k) => (1 - t) ** 2 * from[k] + 2 * t * (1 - t) * bend[k] + t ** 2 * to[k]), 18);
+  L.polyline(Array.from({ length: 21 }, (_, n) => at(n / 20)), { color: "#5B2FD1", weight: 3, smoothFactor: 0, interactive: false }).addTo(map);
+  // Halfway along, the curve is parallel to the straight line between its ends.
+  const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+  L.marker(at(0.5), {
+    interactive: false, keyboard: false, zIndexOffset: -1000,
+    icon: L.divIcon({
+      className: "arrow", iconSize: [22, 22],
+      html: `<svg viewBox="0 0 22 22" style="transform:rotate(${angle}deg)"><path d="M4 2 20 11 4 20 8 11Z"/></svg>`
+    })
+  }).addTo(map);
+}
+
+// Keeps the pins of neighbouring places readable when the map is zoomed out.
+function spreadPins(pins) {
+  const at = pins.map((pin) => map.latLngToLayerPoint(pin.marker.getLatLng()));
+  const shift = pins.map(() => L.point(0, 0));
+  const GAP = 40;
+  at.forEach((a, i) => at.slice(i + 1).forEach((b, n) => {
+    const d = a.distanceTo(b);
+    if (d >= GAP) return;
+    const push = (d ? b.subtract(a).divideBy(d) : L.point(1, 0)).multiplyBy((GAP - d) / 2);
+    shift[i] = shift[i].subtract(push);
+    shift[i + 1 + n] = shift[i + 1 + n].add(push);
+  }));
+  pins.forEach(({ marker, text }, i) => {
+    const width = text.length > 2 ? 44 : 30;
+    marker.setIcon(L.divIcon({ className: "pin", html: text, iconSize: [width, 30], iconAnchor: [width / 2 - shift[i].x, 15 - shift[i].y] }));
+  });
 }
 
 async function showMap() {
@@ -716,13 +759,16 @@ async function showMap() {
   const rows = dayRows(day);
   // A day shows the places of its moments, in order; "all" also lists those no moment uses yet.
   const places = day === "all" ? state.places : [...new Set(rows.map(placeOf).filter(Boolean))];
-  const trips = tripsOf(day);
+  const stops = day === "all" ? [] : stopsOf(day);
+  // Step numbers on a day ("2·4" when the place is visited twice), letters in the full list.
+  const label = (p) => day === "all" ? String.fromCharCode(65 + places.indexOf(p) % 26)
+    : stops.filter((s) => s.place === p).map((s) => s.number).join("·") || "•";
   const box = h("div", { class: "map", role: "region", "aria-label": "Carte des lieux" });
   const hint = h("p", { class: "hint", role: "status", hidden: true });
   let placing = null;
 
-  const card = (p, n) => h("article", { class: "place" },
-    h("span", { class: "pin" }, String(n + 1)),
+  const card = (p) => h("article", { class: "place" },
+    h("span", { class: "pin" }, label(p)),
     h("div", null,
       h("strong", null, p.name),
       h("p", { class: "note" }, p.address || "Pas d'adresse",
@@ -750,13 +796,18 @@ async function showMap() {
       h("button", { class: "btn", type: "button", onclick: () => editPlace({}) }, "Ajouter un lieu")),
     hint, box,
     h("p", { class: "touchonly" }, "Deux doigts pour déplacer ou zoomer la carte"),
-    !trips.length ? "" : h("section", { class: "trips" }, h("h2", null, "Trajets"), trips.map(({ from, to }) => {
-      const a = placeOf(from), b = placeOf(to);
-      return h("p", null, h("b", null, `${a.name} → ${b.name}`),
-        h("small", null, [
-          `${clock(from.start_time)} → ${clock(to.start_time)}`,
-          a.lat != null && b.lat != null && `${distance(metres(a, b))} à vol d'oiseau`
-        ].filter(Boolean).join(" · ")));
+    stops.length < 2 ? "" : h("section", { class: "trips" }, h("h2", null, "Trajets"), stops.slice(1).map((to, n) => {
+      const from = stops[n], a = from.place, b = to.place;
+      const placed = a.lat != null && b.lat != null;
+      return h("button", {
+        type: "button", disabled: !placed, title: placed ? "Voir ce trajet sur la carte" : null,
+        onclick: () => { map?.fitBounds([[a.lat, a.lng], [b.lat, b.lng]], { padding: [50, 50], maxZoom: 18 }); box.scrollIntoView({ block: "center" }); }
+      }, h("span", { class: "step" }, `${from.number} → ${to.number}`),
+        h("span", null, h("b", null, `${a.name} → ${b.name}`),
+          h("small", null, [
+            `${clock(from.leave)} → ${clock(to.arrive)}`,
+            placed ? `${distance(metres(a, b))} à vol d'oiseau` : "lieu à placer pour voir la flèche"
+          ].join(" · "))));
     })),
     h("div", { class: "places" }, places.length ? places.map(card) : h("p", { class: "empty" }, "Aucun lieu ce jour-là")));
 
@@ -765,22 +816,22 @@ async function showMap() {
   closeMap();
   // On touch screens one finger scrolls the page; two fingers move and zoom the map.
   const touch = matchMedia("(pointer: coarse)").matches;
-  map = L.map(box, { scrollWheelZoom: false, zoomAnimation: false, dragging: !touch }).setView([43.3057, 2.2305], 14);
+  map = L.map(box, { scrollWheelZoom: false, zoomAnimation: false, zoomSnap: 0.25, zoomControl: false, dragging: !touch }).setView([43.3057, 2.2305], 14);
+  L.control.zoom({ position: "bottomleft" }).addTo(map);
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19, attribution: "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a>"
   }).addTo(map);
   const placed = places.filter((p) => p.lat != null);
-  for (const p of placed) {
-    L.marker([p.lat, p.lng], {
-      title: p.name,
-      icon: L.divIcon({ className: "pin", html: String(places.indexOf(p) + 1), iconSize: [30, 30] })
-    }).bindPopup(h("strong", null, p.name)).addTo(map);
-  }
-  for (const { from, to } of trips) {
-    const a = placeOf(from), b = placeOf(to);
-    if (a.lat != null && b.lat != null) L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: "#5B2FD1", weight: 3, dashArray: "6 7", interactive: false }).addTo(map);
-  }
-  if (placed.length) map.fitBounds(placed.map((p) => [p.lat, p.lng]), { padding: [45, 45], maxZoom: 17 });
+  const pins = placed.map((p) => ({
+    text: label(p), marker: L.marker([p.lat, p.lng], { title: p.name, icon: L.divIcon({ className: "pin" }) }).bindPopup(h("strong", null, p.name)).addTo(map)
+  }));
+  map.on("zoomend", () => spreadPins(pins));
+  stops.slice(1).forEach((to, n) => {
+    const from = stops[n];
+    if (from.place.lat != null && to.place.lat != null) drawArrow(from.place, to.place);
+  });
+  if (placed.length) map.fitBounds(placed.map((p) => [p.lat, p.lng]), { padding: [35, 35], maxZoom: 17 });
+  spreadPins(pins);
   map.on("click", async (e) => {
     if (!placing) return;
     const p = placing;
