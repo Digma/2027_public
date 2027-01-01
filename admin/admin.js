@@ -51,9 +51,11 @@ const select = (options, value, props) => {
 };
 
 const state = {
-  invites: [], tasks: [],
+  invites: [], tasks: [], places: [], schedule: [],
   guestFilter: { q: "", view: "all" },
-  taskFilter: { assignee: "", category: "", hideDone: false }
+  taskFilter: { assignee: "", category: "", hideDone: false },
+  scheduleFilter: { day: "sat", person: "" },
+  mapDay: "sat"
 };
 
 function fail(message) {
@@ -80,7 +82,7 @@ async function run(query) {
 function showLogin() {
   $("tabs").hidden = $("logout").hidden = true;
   state.invites = [];
-  state.tasks = [];
+  state.tasks = state.places = state.schedule = [];
   if (dialog.open) dialog.close();
   const email = h("input", { type: "email", autocomplete: "username", required: true });
   const password = h("input", { type: "password", autocomplete: "current-password", required: true });
@@ -99,11 +101,13 @@ function showLogin() {
 }
 
 async function load() {
-  const [invites, tasks] = await Promise.all([
+  const [invites, tasks, places, schedule] = await Promise.all([
     sb.from("invites").select("*, guests(*)"),
-    sb.from("tasks").select("*").order("created_at").order("id")
+    sb.from("tasks").select("*").order("created_at").order("id"),
+    sb.from("places").select("*").order("name"),
+    sb.from("schedule").select("*").order("created_at").order("id")
   ]);
-  const error = invites.error || tasks.error;
+  const error = invites.error || tasks.error || places.error || schedule.error;
   if (error) {
     console.error(error);
     fail("Impossible de charger les données. Rechargez la page.");
@@ -115,6 +119,8 @@ async function load() {
   }
   state.invites = invites.data.sort((a, b) => a.name.localeCompare(b.name, "fr"));
   state.tasks = tasks.data;
+  state.places = places.data;
+  state.schedule = schedule.data;
   return true;
 }
 
@@ -132,15 +138,15 @@ async function start() {
 
 function route() {
   if ($("tabs").hidden) return;
-  const tab = ["#messages", "#taches"].includes(location.hash) ? location.hash : "#invites";
+  const tab = VIEWS[location.hash] ? location.hash : "#invites";
   for (const a of $("tabs").children) {
-    if (a.getAttribute("href") === tab) a.setAttribute("aria-current", "page");
+    if (a.getAttribute("href") === tab) { a.setAttribute("aria-current", "page"); a.scrollIntoView({ block: "nearest", inline: "nearest" }); }
     else a.removeAttribute("aria-current");
   }
-  if (tab === "#taches") showTasks();
-  else if (tab === "#messages") showMessages();
-  else showGuests();
+  closeMap();
+  VIEWS[tab]();
 }
+const VIEWS = { "#invites": showGuests, "#messages": showMessages, "#taches": showTasks, "#deroule": showSchedule, "#carte": showMap };
 
 /* ---------- Invités ---------- */
 
@@ -343,16 +349,18 @@ function defaultMonth() {
   return MONTHS.includes(now) ? now : now < MONTHS[0] ? MONTHS[0] : MONTHS.at(-1);
 }
 
-async function saveTask(id, patch) {
-  const { ok, data } = await run(sb.from("tasks").update(patch).eq("id", id).select().single());
-  if (ok) Object.assign(state.tasks.find((t) => t.id === id), data);
-  return ok;
+// Tables "tasks", "places" and "schedule" are kept in state under the same name.
+async function saveRow(table, id, values) {
+  const query = id ? sb.from(table).update(values).eq("id", id) : sb.from(table).insert(values);
+  const { ok, data } = await run(query.select().single());
+  if (!ok) return false;
+  const row = id && state[table].find((r) => r.id === id);
+  if (row) Object.assign(row, data);
+  else state[table].push(data);
+  return true;
 }
-async function addTask(task) {
-  const { ok, data } = await run(sb.from("tasks").insert(task).select().single());
-  if (ok) state.tasks.push(data);
-  return ok;
-}
+const saveTask = (id, patch) => saveRow("tasks", id, patch);
+const addTask = (task) => saveRow("tasks", null, task);
 async function deleteTask(id) {
   const { ok } = await run(sb.from("tasks").delete().eq("id", id));
   if (ok) state.tasks = state.tasks.filter((t) => t.id !== id && t.parent_id !== id);
@@ -438,7 +446,8 @@ function taskCard(t) {
     t.assignee, t.category, t.cost != null && Number(t.cost) > 0 && euro.format(t.cost),
     t.due_date && `échéance ${shortDate(t.due_date)}`,
     !t.essential && "facultatif",
-    subs.length && `${subs.filter((s) => s.status === "done").length}/${subs.length} sous-tâches`
+    subs.length && `${subs.filter((s) => s.status === "done").length}/${subs.length} sous-tâches`,
+    (t.notes || "").trim() && "✎ note"
   ].filter(Boolean).join(" · ");
   return h("div", { class: "task" + (t.status === "done" ? " is-done" : "") },
     h("button", {
@@ -483,7 +492,8 @@ function editTask(t) {
     day: select([["", "—"], ...Object.entries(EVENT_DAYS)], t.event_day),
     due: h("input", { type: "date", value: t.due_date || "" }),
     cost: h("input", { type: "number", min: 0, step: "0.01", inputmode: "decimal", value: t.cost ?? "" }),
-    essential: h("input", { type: "checkbox", checked: t.essential })
+    essential: h("input", { type: "checkbox", checked: t.essential }),
+    notes: h("textarea", { rows: 4, placeholder: "Contact, lien du devis, décision prise…", value: t.notes || "" })
   };
   const subs = h("div");
   const renderSubs = () => subs.replaceChildren(...children(t.id).map((s) => h("div", { class: "sub" },
@@ -512,7 +522,8 @@ function editTask(t) {
       const ok = await saveTask(t.id, {
         title: c.title.value.trim() || t.title, status: c.status.value, target_month: c.month.value || null,
         assignee: c.assignee.value || null, category: c.category.value || null, event_day: c.day.value || null,
-        due_date: c.due.value || null, cost: c.cost.value === "" ? null : Number(c.cost.value), essential: c.essential.checked
+        due_date: c.due.value || null, cost: c.cost.value === "" ? null : Number(c.cost.value), essential: c.essential.checked,
+        notes: c.notes.value.trim() || null
       });
       saveButton.disabled = false;
       if (!ok) { alert("La tâche n'a pas été enregistrée. Réessayez."); return; }
@@ -529,6 +540,7 @@ function editTask(t) {
       field("Responsable", c.assignee), field("Catégorie", c.category),
       field("Pour quel jour", c.day), field("Échéance", c.due),
       field("Coût (€)", c.cost), h("label", { class: "check" }, c.essential, "Essentiel")),
+    field("Notes", c.notes),
     h("div", null, h("h2", null, "Sous-tâches"), subs,
       h("div", { class: "subadd" }, subTitle, h("button", { class: "btn", type: "button", onclick: addSub }, "Ajouter"))),
     h("div", { class: "actions" },
@@ -545,6 +557,238 @@ function editTask(t) {
   dialog.showModal();
 }
 
+/* ---------- Déroulé ---------- */
+
+const WEEKEND = { fri: "Vendredi 14", sat: "Samedi 15", sun: "Dimanche 16" };
+const placeOf = (row) => state.places.find((p) => p.id === row.place_id);
+const clock = (t) => t ? t.slice(0, 5).replace(":", "h") : "—";
+// Minutes since the morning of the day: 02:00 belongs to the night that follows.
+const minutes = (t) => { const [a, b] = t.split(":").map(Number); return (a < 6 ? a + 24 : a) * 60 + b; };
+const dayRows = (day) => state.schedule.filter((r) => r.day === day)
+  .sort((a, b) => (a.start_time ? minutes(a.start_time) : 9999) - (b.start_time ? minutes(b.start_time) : 9999));
+const peopleOf = (r) => [r.owner, ...(r.vendors || "").split(",")].map((s) => (s || "").trim()).filter(Boolean);
+const dayTabs = (current, onpick) => h("div", { class: "segments", role: "group", "aria-label": "Jour" },
+  Object.entries(WEEKEND).map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === current), onclick: () => onpick(k) }, label)));
+
+function showSchedule() {
+  const f = state.scheduleFilter;
+  const people = [...new Set(state.schedule.flatMap(peopleOf))].sort((a, b) => a.localeCompare(b, "fr"));
+  if (f.person && !people.includes(f.person)) f.person = "";
+  const rows = dayRows(f.day).filter((r) => !f.person || peopleOf(r).includes(f.person));
+  const open = dayRows(f.day).filter((r) => !r.confirmed).length;
+
+  main.replaceChildren(
+    h("div", { class: "head" }, h("h1", null, "Déroulé"),
+      h("p", { class: "noprint" }, open ? `${open} à confirmer ce jour-là` : "Tout est confirmé ce jour-là")),
+    h("p", { class: "printonly" }, `${WEEKEND[f.day]} mai 2027${f.person ? ` · ${f.person}` : ""}`),
+    h("div", { class: "tools noprint" },
+      dayTabs(f.day, (d) => { f.day = d; showSchedule(); }),
+      select([["", "Tout le monde"], ...people.map((p) => [p, p])], f.person, { "aria-label": "Filtrer par personne", onchange: (e) => { f.person = e.target.value; showSchedule(); } }),
+      h("button", { class: "btn", type: "button", onclick: () => editMoment({ day: f.day }) }, "Ajouter un moment"),
+      h("button", { class: "link", type: "button", onclick: () => window.print() }, "Imprimer / PDF")),
+    h("div", { class: "timeline" }, rows.map((r) => h("button", { class: "moment", type: "button", onclick: () => editMoment(r) },
+      h("span", { class: "time" }, clock(r.start_time)),
+      h("span", null,
+        h("strong", null, r.title), !r.confirmed && h("em", null, "à confirmer"),
+        h("small", null, [placeOf(r)?.name, r.owner && `Responsable : ${r.owner}`, r.vendors && `Avec : ${r.vendors}`].filter(Boolean).join(" · ")),
+        r.notes && h("span", { class: "details" }, r.notes))))),
+    rows.length ? "" : h("p", { class: "empty" }, "Rien de prévu avec ces filtres"));
+}
+
+// Shared by the schedule and the places: save, delete and cancel around a set of fields.
+function editRow({ table, row, heading, fields, values, deleteText, done }) {
+  const problem = h("p", { class: "late", role: "alert" });
+  const button = h("button", { class: "btn" }, "Enregistrer");
+  const finish = (message) => { dialog.close(); toast(message); done(); };
+  dialog.replaceChildren(h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const v = values();
+      if (typeof v === "string") { problem.textContent = v; return; }
+      button.disabled = true;
+      const ok = await saveRow(table, row.id, v);
+      button.disabled = false;
+      if (ok) finish("Enregistré");
+      else problem.textContent = "Ça n'a pas été enregistré. Réessayez.";
+    }
+  }, h("h2", null, heading), fields, problem,
+    h("div", { class: "actions" },
+      row.id && h("button", {
+        class: "link danger", type: "button",
+        onclick: async () => {
+          if (!confirm(deleteText)) return;
+          const { ok } = await run(sb.from(table).delete().eq("id", row.id));
+          if (!ok) { problem.textContent = "Ça n'a pas été supprimé. Réessayez."; return; }
+          state[table] = state[table].filter((r) => r.id !== row.id);
+          finish("Supprimé");
+        }
+      }, "Supprimer"),
+      h("button", { class: "link", type: "button", onclick: () => dialog.close() }, "Annuler"), button)));
+  dialog.showModal();
+}
+
+function editMoment(r) {
+  const c = {
+    title: h("input", { value: r.title || "", required: true, maxlength: 300 }),
+    day: select(Object.entries(WEEKEND), r.day),
+    time: h("input", { type: "time", value: (r.start_time || "").slice(0, 5) }),
+    place: select([["", "—"], ...state.places.map((p) => [p.id, p.name])], r.place_id),
+    owner: h("input", { value: r.owner || "", placeholder: "Sabine" }),
+    vendors: h("input", { value: r.vendors || "", placeholder: "DJ, photographe" }),
+    notes: h("textarea", { rows: 5, value: r.notes || "" }),
+    confirmed: h("input", { type: "checkbox", checked: !!r.confirmed })
+  };
+  editRow({
+    table: "schedule", row: r, heading: r.id ? "Modifier le moment" : "Nouveau moment",
+    deleteText: `Supprimer « ${r.title} » ?`, done: showSchedule,
+    fields: [
+      field("Ce qui se passe", c.title),
+      h("div", { class: "grid2" }, field("Jour", c.day), field("Heure", c.time),
+        field("Lieu", c.place), field("Responsable", c.owner)),
+      field("Prestataires, séparés par des virgules", c.vendors),
+      field("Détails", c.notes),
+      h("label", { class: "check" }, c.confirmed, "Confirmé")
+    ],
+    values: () => ({
+      title: c.title.value.trim() || "Sans titre", day: c.day.value, start_time: c.time.value || null, place_id: c.place.value || null,
+      owner: c.owner.value.trim() || null, vendors: c.vendors.value.trim() || null, notes: c.notes.value.trim() || null, confirmed: c.confirmed.checked
+    })
+  });
+}
+
+/* ---------- Carte ---------- */
+
+// Accepts what Google Maps copies, including "43,3048808, 2,2296892" on a French phone.
+function parsePoint(text) {
+  const n = (text.match(/-?\d+(?:[.,]\d+)?/g) || []).map((s) => Number(s.replace(",", ".")));
+  return n.length === 2 && Math.abs(n[0]) <= 90 && Math.abs(n[1]) <= 180 ? { lat: n[0], lng: n[1] } : null;
+}
+function metres(a, b) {
+  const rad = Math.PI / 180;
+  const x = (b.lng - a.lng) * rad * Math.cos(((a.lat + b.lat) / 2) * rad);
+  return Math.hypot(x, (b.lat - a.lat) * rad) * 6371000;
+}
+const distance = (m) => m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1).replace(".", ",")} km`;
+const mapsLink = (p) => "https://www.google.com/maps/dir/?api=1&destination=" +
+  encodeURIComponent(p.lat != null ? `${p.lat},${p.lng}` : `${p.name}, ${p.address || "Montolieu"}`);
+
+let leafletLoading;
+function loadLeaflet() {
+  leafletLoading ??= new Promise((resolve, reject) => {
+    document.head.append(h("link", { rel: "stylesheet", href: "../vendor/leaflet-1.9.4.css" }));
+    document.head.append(h("script", { src: "../vendor/leaflet-1.9.4.js", onload: resolve, onerror: reject }));
+  });
+  return leafletLoading;
+}
+let map;
+function closeMap() {
+  map?.remove();
+  map = null;
+}
+
+// Each change of place during the day is a trip, from the last moment in one place to the first in the next.
+function tripsOf(day) {
+  const rows = dayRows(day).filter((r) => r.start_time && placeOf(r));
+  return rows.slice(1).flatMap((to, n) => rows[n].place_id === to.place_id ? [] : [{ from: rows[n], to }]);
+}
+
+async function showMap() {
+  closeMap();
+  const day = state.mapDay;
+  const rows = dayRows(day);
+  const used = [...new Set(rows.map((r) => r.place_id).filter(Boolean))].map((id) => state.places.find((p) => p.id === id)).filter(Boolean);
+  const others = state.places.filter((p) => !used.includes(p));
+  const places = [...used, ...others];
+  const trips = tripsOf(day);
+  const box = h("div", { class: "map", role: "region", "aria-label": "Carte des lieux" });
+  const hint = h("p", { class: "hint", role: "status", hidden: true });
+  let placing = null;
+
+  const card = (p, n) => h("article", { class: "place" },
+    h("span", { class: "pin" + (used.includes(p) ? "" : " other") }, String(n + 1)),
+    h("div", null,
+      h("strong", null, p.name),
+      h("p", { class: "note" }, p.address || "Pas d'adresse",
+        rows.some((r) => r.place_id === p.id) && ` · ${rows.filter((r) => r.place_id === p.id && r.start_time).map((r) => clock(r.start_time)).join(", ")}`),
+      p.notes && h("p", { class: "note" }, h("b", null, p.notes)),
+      p.lat == null && h("p", { class: "late" }, "Pas encore sur la carte"),
+      h("div", { class: "links" },
+        h("button", {
+          class: "link", type: "button", onclick: () => {
+            placing = p;
+            hint.textContent = `Touchez la carte à l'endroit de « ${p.name} »`;
+            hint.hidden = false;
+            box.classList.add("placing");
+            hint.scrollIntoView({ block: "center" });
+          }
+        }, p.lat == null ? "Placer sur la carte" : "Déplacer"),
+        h("button", { class: "link", type: "button", onclick: () => editPlace(p) }, "Modifier"),
+        h("a", { class: "link", href: mapsLink(p), target: "_blank", rel: "noopener" }, "Itinéraire"))));
+
+  main.replaceChildren(
+    h("div", { class: "head" }, h("h1", null, "Carte")),
+    h("div", { class: "tools" }, dayTabs(day, (d) => { state.mapDay = d; showMap(); }),
+      h("button", { class: "btn", type: "button", onclick: () => editPlace({}) }, "Ajouter un lieu")),
+    hint, box,
+    !trips.length ? "" : h("section", { class: "trips" }, h("h2", null, "Trajets"), trips.map(({ from, to }) => {
+      const a = placeOf(from), b = placeOf(to);
+      return h("p", null, h("b", null, `${a.name} → ${b.name}`),
+        h("small", null, [
+          `${clock(from.start_time)} → ${clock(to.start_time)}`,
+          a.lat != null && b.lat != null && `${distance(metres(a, b))} à vol d'oiseau`
+        ].filter(Boolean).join(" · ")));
+    })),
+    h("div", { class: "places" }, places.map(card)));
+
+  try { await loadLeaflet(); } catch { box.replaceChildren(h("p", null, "La carte n'a pas pu se charger. Rechargez la page.")); leafletLoading = null; return; }
+  if (!box.isConnected) return;
+  closeMap();
+  map = L.map(box, { scrollWheelZoom: false, zoomAnimation: false }).setView([43.3057, 2.2305], 14);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a>"
+  }).addTo(map);
+  const placed = places.filter((p) => p.lat != null);
+  for (const p of placed) {
+    L.marker([p.lat, p.lng], {
+      title: p.name,
+      icon: L.divIcon({ className: "pin" + (used.includes(p) ? "" : " other"), html: String(places.indexOf(p) + 1), iconSize: [30, 30] })
+    }).bindPopup(h("strong", null, p.name)).addTo(map);
+  }
+  for (const { from, to } of trips) {
+    const a = placeOf(from), b = placeOf(to);
+    if (a.lat != null && b.lat != null) L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: "#5B2FD1", weight: 3, dashArray: "6 7", interactive: false }).addTo(map);
+  }
+  const frame = placed.some((p) => used.includes(p)) ? placed.filter((p) => used.includes(p)) : placed;
+  if (frame.length) map.fitBounds(frame.map((p) => [p.lat, p.lng]), { padding: [45, 45], maxZoom: 17 });
+  map.on("click", async (e) => {
+    if (!placing) return;
+    const p = placing;
+    placing = null;
+    if (await saveRow("places", p.id, { lat: e.latlng.lat, lng: e.latlng.lng })) toast(`${p.name} placé sur la carte`);
+    showMap();
+  });
+}
+
+function editPlace(p) {
+  const c = {
+    name: h("input", { value: p.name || "", required: true, maxlength: 200 }),
+    address: h("input", { value: p.address || "" }),
+    point: h("input", { value: p.lat != null ? `${p.lat}, ${p.lng}` : "", placeholder: "43.3057, 2.2305", autocomplete: "off" }),
+    notes: h("textarea", { rows: 4, value: p.notes || "", placeholder: "Accès, places de parking, clés, contact…" })
+  };
+  editRow({
+    table: "places", row: p, heading: p.id ? "Modifier le lieu" : "Nouveau lieu",
+    deleteText: `Supprimer « ${p.name} » ? Les moments du déroulé resteront, sans lieu.`,
+    done: () => { for (const r of state.schedule) if (!placeOf(r)) r.place_id = null; showMap(); },
+    fields: [field("Nom", c.name), field("Adresse", c.address), field("Coordonnées, à coller depuis Google Maps", c.point), field("Notes", c.notes)],
+    values: () => {
+      const point = c.point.value.trim() ? parsePoint(c.point.value) : { lat: null, lng: null };
+      if (!point) return "Coordonnées illisibles. Exemple : 43.3057, 2.2305";
+      return { name: c.name.value.trim() || "Sans nom", address: c.address.value.trim() || null, notes: c.notes.value.trim() || null, ...point };
+    }
+  });
+}
+
 /* ---------- Start ---------- */
 
 $("logout").addEventListener("click", async () => { await sb.auth.signOut({ scope: "local" }); showLogin(); });
@@ -554,7 +798,7 @@ window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", async () => {
   if (document.hidden || $("tabs").hidden || dialog.open) return;
   if (!(await load())) return;
-  const typing = document.activeElement?.matches("input, select");
+  const typing = document.activeElement?.matches("input, select, textarea");
   if (!typing && !dialog.open) route();
 });
 const { data } = await sb.auth.getSession();
