@@ -567,8 +567,8 @@ const minutes = (t) => { const [a, b] = t.split(":").map(Number); return (a < 6 
 const dayRows = (day) => state.schedule.filter((r) => r.day === day)
   .sort((a, b) => (a.start_time ? minutes(a.start_time) : 9999) - (b.start_time ? minutes(b.start_time) : 9999));
 const peopleOf = (r) => [r.owner, ...(r.vendors || "").split(",")].map((s) => (s || "").trim()).filter(Boolean);
-const dayTabs = (current, onpick) => h("div", { class: "segments", role: "group", "aria-label": "Jour" },
-  Object.entries(WEEKEND).map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === current), onclick: () => onpick(k) }, label)));
+const dayTabs = (current, onpick, extra = {}) => h("div", { class: "segments", role: "group", "aria-label": "Jour" },
+  Object.entries({ ...WEEKEND, ...extra }).map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === current), onclick: () => onpick(k) }, label)));
 
 function showSchedule() {
   const f = state.scheduleFilter;
@@ -714,16 +714,15 @@ async function showMap() {
   closeMap();
   const day = state.mapDay;
   const rows = dayRows(day);
-  const used = [...new Set(rows.map((r) => r.place_id).filter(Boolean))].map((id) => state.places.find((p) => p.id === id)).filter(Boolean);
-  const others = state.places.filter((p) => !used.includes(p));
-  const places = [...used, ...others];
+  // A day shows the places of its moments, in order; "all" also lists those no moment uses yet.
+  const places = day === "all" ? state.places : [...new Set(rows.map(placeOf).filter(Boolean))];
   const trips = tripsOf(day);
   const box = h("div", { class: "map", role: "region", "aria-label": "Carte des lieux" });
   const hint = h("p", { class: "hint", role: "status", hidden: true });
   let placing = null;
 
   const card = (p, n) => h("article", { class: "place" },
-    h("span", { class: "pin" + (used.includes(p) ? "" : " other") }, String(n + 1)),
+    h("span", { class: "pin" }, String(n + 1)),
     h("div", null,
       h("strong", null, p.name),
       h("p", { class: "note" }, p.address || "Pas d'adresse",
@@ -746,7 +745,7 @@ async function showMap() {
 
   main.replaceChildren(
     h("div", { class: "head" }, h("h1", null, "Carte")),
-    h("div", { class: "tools" }, dayTabs(day, (d) => { state.mapDay = d; showMap(); }),
+    h("div", { class: "tools" }, dayTabs(day, (d) => { state.mapDay = d; showMap(); }, { all: "Tous" }),
       h("button", { class: "btn", type: "button", onclick: () => editPlace({}) }, "Ajouter un lieu")),
     hint, box,
     !trips.length ? "" : h("section", { class: "trips" }, h("h2", null, "Trajets"), trips.map(({ from, to }) => {
@@ -757,7 +756,7 @@ async function showMap() {
           a.lat != null && b.lat != null && `${distance(metres(a, b))} à vol d'oiseau`
         ].filter(Boolean).join(" · ")));
     })),
-    h("div", { class: "places" }, places.map(card)));
+    h("div", { class: "places" }, places.length ? places.map(card) : h("p", { class: "empty" }, "Aucun lieu ce jour-là")));
 
   try { await loadLeaflet(); } catch { box.replaceChildren(h("p", null, "La carte n'a pas pu se charger. Rechargez la page.")); leafletLoading = null; return; }
   if (!box.isConnected) return;
@@ -770,15 +769,14 @@ async function showMap() {
   for (const p of placed) {
     L.marker([p.lat, p.lng], {
       title: p.name,
-      icon: L.divIcon({ className: "pin" + (used.includes(p) ? "" : " other"), html: String(places.indexOf(p) + 1), iconSize: [30, 30] })
+      icon: L.divIcon({ className: "pin", html: String(places.indexOf(p) + 1), iconSize: [30, 30] })
     }).bindPopup(h("strong", null, p.name)).addTo(map);
   }
   for (const { from, to } of trips) {
     const a = placeOf(from), b = placeOf(to);
     if (a.lat != null && b.lat != null) L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: "#5B2FD1", weight: 3, dashArray: "6 7", interactive: false }).addTo(map);
   }
-  const frame = placed.some((p) => used.includes(p)) ? placed.filter((p) => used.includes(p)) : placed;
-  if (frame.length) map.fitBounds(frame.map((p) => [p.lat, p.lng]), { padding: [45, 45], maxZoom: 17 });
+  if (placed.length) map.fitBounds(placed.map((p) => [p.lat, p.lng]), { padding: [45, 45], maxZoom: 17 });
   map.on("click", async (e) => {
     if (!placing) return;
     const p = placing;
@@ -798,7 +796,7 @@ function editPlace(p) {
   editRow({
     table: "places", row: p, heading: p.id ? "Modifier le lieu" : "Nouveau lieu",
     deleteText: `Supprimer « ${p.name} » ? Les moments du déroulé resteront, sans lieu.`,
-    done: () => { for (const r of state.schedule) if (!placeOf(r)) r.place_id = null; showMap(); },
+    done: () => { if (!p.id) state.mapDay = "all"; for (const r of state.schedule) if (!placeOf(r)) r.place_id = null; showMap(); },
     fields: [field("Nom", c.name), field("Adresse", c.address), field("Coordonnées, à coller depuis Google Maps", c.point), field("Notes", c.notes)],
     values: () => {
       const point = c.point.value.trim() ? parsePoint(c.point.value) : { lat: null, lng: null };

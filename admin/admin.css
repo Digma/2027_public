@@ -140,7 +140,6 @@ textarea{resize:vertical}
 .map.placing{cursor:crosshair}
 .hint{margin:0 0 10px;padding:12px 14px;background:var(--violet);color:#fff;border-radius:3px}
 .pin{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--violet);color:#fff;font:700 14px/1 Archivo,sans-serif}
-.pin.other{background:var(--dim)}
 .leaflet-marker-icon.pin{display:grid;border:2px solid #fff}
 .leaflet-container{font:inherit}
 .trips{margin-top:26px}
