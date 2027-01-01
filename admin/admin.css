@@ -172,3 +172,8 @@ textarea{resize:vertical}
 .arrow svg{display:block;fill:var(--violet);stroke:#fff;stroke-width:1.5}
 .trips button:disabled{cursor:default;color:inherit}
 .trips button:not(:disabled):hover b{color:var(--violet)}
+.jobs{display:block;max-width:560px;margin-top:8px;border-left:3px solid var(--violet);padding-left:12px}
+.job{display:flex;justify-content:space-between;gap:16px;padding:3px 0;font-size:15px}
+.job b{font-weight:600;text-align:right;flex:none;max-width:45%}
+.jobrow{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) 32px;gap:8px;margin-top:8px}
+.jobrow .link{text-decoration:none}

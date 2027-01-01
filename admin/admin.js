@@ -566,7 +566,10 @@ const clock = (t) => t ? t.slice(0, 5).replace(":", "h") : "—";
 const minutes = (t) => { const [a, b] = t.split(":").map(Number); return (a < 6 ? a + 24 : a) * 60 + b; };
 const dayRows = (day) => state.schedule.filter((r) => r.day === day)
   .sort((a, b) => (a.start_time ? minutes(a.start_time) : 9999) - (b.start_time ? minutes(b.start_time) : 9999));
-const peopleOf = (r) => [r.owner, ...(r.vendors || "").split(",")].map((s) => (s || "").trim()).filter(Boolean);
+const OPEN = "À trouver"; // shown for a job nobody has taken yet
+const jobsOf = (r) => (r.jobs || []).map((j) => ({ title: j.title, who: (j.who || "").trim() || OPEN }));
+const peopleOf = (r) => [r.owner, ...(r.vendors || "").split(","), ...jobsOf(r).flatMap((j) => j.who.split(","))]
+  .map((s) => (s || "").trim()).filter(Boolean);
 const dayTabs = (current, onpick, extra = {}) => h("div", { class: "segments", role: "group", "aria-label": "Jour" },
   Object.entries({ ...WEEKEND, ...extra }).map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === current), onclick: () => onpick(k) }, label.replace(/^(\w{3})\w+ /, "$1. "))));
 
@@ -575,11 +578,16 @@ function showSchedule() {
   const people = [...new Set(state.schedule.flatMap(peopleOf))].sort((a, b) => a.localeCompare(b, "fr"));
   if (f.person && !people.includes(f.person)) f.person = "";
   const rows = dayRows(f.day).filter((r) => !f.person || peopleOf(r).includes(f.person));
-  const open = dayRows(f.day).filter((r) => !r.confirmed).length;
+  const unconfirmed = dayRows(f.day).filter((r) => !r.confirmed).length;
+  const openJobs = dayRows(f.day).flatMap(jobsOf).filter((j) => j.who === OPEN).length;
+  // One person's sheet only lists that person's jobs.
+  const shownJobs = (r) => jobsOf(r).filter((j) => !f.person || j.who.split(",").some((w) => w.trim() === f.person));
 
   main.replaceChildren(
     h("div", { class: "head" }, h("h1", null, "Déroulé"),
-      h("p", { class: "noprint" }, open ? `${open} à confirmer ce jour-là` : "Tout est confirmé ce jour-là")),
+      h("p", { class: "noprint" }, unconfirmed ? `${plural(unconfirmed, "moment")} à confirmer` : "Tout est confirmé",
+        openJobs > 0 && [" · ", h("button", { class: "link", type: "button", onclick: () => { f.person = f.person === OPEN ? "" : OPEN; showSchedule(); } },
+          f.person === OPEN ? "Tout afficher" : `${plural(openJobs, "mission")} à pourvoir`)])),
     h("p", { class: "printonly" }, `${WEEKEND[f.day]} mai 2027${f.person ? ` · ${f.person}` : ""}`),
     h("div", { class: "tools noprint" },
       dayTabs(f.day, (d) => { f.day = d; showSchedule(); }),
@@ -591,7 +599,9 @@ function showSchedule() {
       h("span", null,
         h("strong", null, r.title), !r.confirmed && h("em", null, "à confirmer"),
         h("small", null, [placeOf(r)?.name, r.owner && `Responsable : ${r.owner}`, r.vendors && `Avec : ${r.vendors}`].filter(Boolean).join(" · ")),
-        r.notes && h("span", { class: "details" }, r.notes))))),
+        r.notes && h("span", { class: "details" }, r.notes),
+        shownJobs(r).length > 0 && h("span", { class: "jobs" }, shownJobs(r).map((j) => h("span", { class: "job" },
+          h("span", null, j.title), h("b", { class: j.who === OPEN ? "late" : null }, j.who)))))))),
     rows.length ? "" : h("p", { class: "empty" }, "Rien de prévu avec ces filtres"));
 }
 
@@ -638,6 +648,17 @@ function editMoment(r) {
     notes: h("textarea", { rows: 5, value: r.notes || "" }),
     confirmed: h("input", { type: "checkbox", checked: !!r.confirmed })
   };
+  const names = [...new Set(state.schedule.flatMap(peopleOf))].filter((n) => n !== OPEN);
+  const jobs = h("div", { class: "jobedit" });
+  const addJob = (j = {}) => {
+    const row = h("div", { class: "jobrow" },
+      h("input", { value: j.title || "", placeholder: "Musique", "aria-label": "Mission", maxlength: 300 }),
+      h("input", { value: j.who || "", placeholder: OPEN, "aria-label": "Qui", list: "people", maxlength: 200 }),
+      h("button", { class: "link danger", type: "button", "aria-label": "Retirer la mission", onclick: () => row.remove() }, "✕"));
+    jobs.append(row);
+    return row;
+  };
+  (r.jobs || []).forEach(addJob);
   editRow({
     table: "schedule", row: r, heading: r.id ? "Modifier le moment" : "Nouveau moment",
     deleteText: `Supprimer « ${r.title} » ?`, done: showSchedule,
@@ -645,13 +666,17 @@ function editMoment(r) {
       field("Ce qui se passe", c.title),
       h("div", { class: "grid2" }, field("Jour", c.day), field("Heure", c.time),
         field("Lieu", c.place), field("Responsable", c.owner)),
+      h("div", null, h("h2", null, "Missions"), h("datalist", { id: "people" }, names.map((n) => h("option", { value: n }))), jobs,
+        h("button", { class: "link", type: "button", onclick: () => addJob().querySelector("input").focus() }, "+ Ajouter une mission")),
       field("Prestataires, séparés par des virgules", c.vendors),
       field("Détails", c.notes),
       h("label", { class: "check" }, c.confirmed, "Confirmé")
     ],
     values: () => ({
       title: c.title.value.trim() || "Sans titre", day: c.day.value, start_time: c.time.value || null, place_id: c.place.value || null,
-      owner: c.owner.value.trim() || null, vendors: c.vendors.value.trim() || null, notes: c.notes.value.trim() || null, confirmed: c.confirmed.checked
+      owner: c.owner.value.trim() || null, vendors: c.vendors.value.trim() || null, notes: c.notes.value.trim() || null, confirmed: c.confirmed.checked,
+      jobs: [...jobs.children].map((row) => [...row.querySelectorAll("input")].map((i) => i.value.trim()))
+        .filter(([title]) => title).map(([title, who]) => ({ title, who: who === OPEN ? "" : who }))
     })
   });
 }
